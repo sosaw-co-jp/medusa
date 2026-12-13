@@ -1,9 +1,10 @@
 import McposProviderService, { normalizeCurrencyCode, toMinorUnits } from "../mcpos-provider"
 import fixture from "../../__fixtures__/mcpos-api.json"
-import { PaymentSessionStatus } from "@medusajs/framework/utils"
+import { BigNumber, PaymentActions, PaymentSessionStatus } from "@medusajs/framework/utils"
+import { Logger } from "@medusajs/framework/types"
 import { McposTransport } from "../../types"
 
-const logger = { warn: jest.fn(), info: jest.fn(), error: jest.fn() }
+const logger = { warn: jest.fn(), info: jest.fn(), error: jest.fn() } as unknown as Logger
 const transport = (overrides: Partial<McposTransport> = {}): McposTransport => ({
   initiate: jest.fn().mockResolvedValue({ paymentId: "pay_1", currency: "EUR" }),
   authorize: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
@@ -170,5 +171,104 @@ describe("MCPOS EC payment boundary", () => {
 
   it.each(Object.entries(fixture.inputs.valid_currency_codes))("normalizes valid currency_code %s to %s", (input, expected) => {
     expect(normalizeCurrencyCode(input)).toBe(expected)
+  })
+
+  const transportOps = {
+    authorize: (p: McposProviderService, data: Record<string, unknown>) =>
+      p.authorizePayment({ data, context: { idempotency_key: "op_authorize" } }),
+    status: (p: McposProviderService, data: Record<string, unknown>) => p.getPaymentStatus({ data }),
+    capture: (p: McposProviderService, data: Record<string, unknown>) =>
+      p.capturePayment({ data, context: { idempotency_key: "op_capture" } }),
+    cancel: (p: McposProviderService, data: Record<string, unknown>) =>
+      p.cancelPayment({ data, context: { idempotency_key: "op_cancel" } }),
+  } as const
+  const opCases = (Object.keys(transportOps) as (keyof typeof transportOps)[]).flatMap((op) =>
+    fixture.inputs.invalid_session_currencies.map((currency) => [op, currency] as const)
+  )
+
+  it.each(opCases)("%s rejects invalid session currency %p before calling MCPOS", async (op, currency) => {
+    const t = transport()
+    await expect(
+      transportOps[op](provider(t), { payment_id: "pay_1", currency, status: "pending" })
+    ).rejects.toThrow("requires a valid session currency")
+    for (const fn of Object.values(t)) {
+      expect(fn).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each(Object.keys(transportOps) as (keyof typeof transportOps)[])(
+    "%s rejects a session without currency or payment_id before calling MCPOS",
+    async (op) => {
+      const t = transport()
+      await expect(transportOps[op](provider(t), { payment_id: "pay_1", status: "pending" })).rejects.toThrow(
+        "requires a valid session currency"
+      )
+      await expect(transportOps[op](provider(t), { currency: "EUR", status: "pending" })).rejects.toThrow(
+        "requires a payment session with payment_id"
+      )
+      await expect(transportOps[op](provider(t), undefined as any)).rejects.toThrow(
+        "requires a payment session with payment_id"
+      )
+      for (const fn of Object.values(t)) {
+        expect(fn).not.toHaveBeenCalled()
+      }
+    }
+  )
+
+  it.each(Object.keys(transportOps) as (keyof typeof transportOps)[])(
+    "%s rejects a response currency outside the session currency scope",
+    async (op) => {
+      const { session, response } = fixture.inputs.session_currency_scope_mismatch
+      const t = transport({
+        authorize: jest.fn().mockResolvedValue({ status: "captured", currency: response }),
+        status: jest.fn().mockResolvedValue({ status: "captured", currency: response }),
+        capture: jest.fn().mockResolvedValue({ status: "captured", currency: response }),
+        cancel: jest.fn().mockResolvedValue({ status: "canceled", currency: response }),
+      })
+      await expect(transportOps[op](provider(t), { payment_id: "pay_1", currency: session, status: "pending" })).rejects.toThrow(
+        "currency does not match"
+      )
+      expect(t[op]).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: { storeId: "store_1", channel: "ec", transactionId: "pay_1", currency: session } })
+      )
+    }
+  )
+
+  it("updatePayment rejects an invalid or scope-mismatched currency_code", async () => {
+    const { session, request } = fixture.inputs.session_currency_scope_mismatch
+    const p = provider()
+    const data = { payment_id: "pay_1", amount_minor: 100, currency: session, status: "pending", reconciliation: null }
+    await expect(p.updatePayment({ amount: "1.00", currency_code: request, data })).rejects.toThrow(
+      "does not match the payment session currency"
+    )
+    await expect(p.updatePayment({ amount: "1.00", currency_code: "", data })).rejects.toThrow("three-letter")
+    await expect(
+      p.updatePayment({ amount: "1.00", currency_code: "EUR", data: { ...data, currency: "eur" } })
+    ).rejects.toThrow("requires a valid session currency")
+    await expect(
+      p.updatePayment({ amount: "1.00", currency_code: "eur", data: { ...data, client: { payment_token: "tok" } } })
+    ).resolves.toEqual({ data })
+  })
+
+  it("converts BigNumber amounts with the same minor-unit checks", async () => {
+    const t = transport()
+    await provider(t).initiatePayment({ amount: new BigNumber("12.5"), currency_code: "EUR", context: { idempotency_key: "bn_1" } })
+    expect(t.initiate).toHaveBeenCalledWith(expect.objectContaining({ amount: 1250 }))
+    await expect(
+      provider(t).initiatePayment({ amount: new BigNumber("1.001"), currency_code: "EUR", context: { idempotency_key: "bn_2" } })
+    ).rejects.toThrow("minor precision")
+    await expect(
+      provider(t).initiatePayment({ amount: new BigNumber(-1), currency_code: "EUR", context: { idempotency_key: "bn_3" } })
+    ).rejects.toThrow("finite non-negative")
+  })
+
+  it("reports webhooks as not supported without calling MCPOS", async () => {
+    const t = transport()
+    await expect(
+      provider(t).getWebhookActionAndData({ data: { status: "captured" }, rawData: "{}", headers: {} })
+    ).resolves.toEqual({ action: PaymentActions.NOT_SUPPORTED })
+    for (const fn of Object.values(t)) {
+      expect(fn).not.toHaveBeenCalled()
+    }
   })
 })

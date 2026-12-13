@@ -9,7 +9,13 @@ an implementation of `McposTransport`. Every operation carries store, channel,
 and transaction scope. HTTP endpoint and payload details are deliberately
 outside this package until MCPOS #263 is integrated. `initiatePayment` accepts
 only a three-letter `currency_code` (all lower or all upper case) and rejects
-anything else before calling the transport.
+anything else before calling the transport. It stores the currency upper-cased
+in the session, and every later operation that calls the transport
+(`authorizePayment`, `getPaymentStatus`, `capturePayment`, `cancelPayment`)
+first requires a `payment_id` and an upper-case three-letter session currency,
+and rejects anything else without contacting MCPOS. Responses must carry the
+same currency as the session scope. `updatePayment` rejects a `currency_code`
+that differs from the session currency; a currency change needs a new session.
 
 ## Architecture
 
@@ -27,6 +33,9 @@ confirmed EC-only refund contract first.
 Run `yarn test` and `yarn build` from this package.
 
 ## Gotchas
+
+`getWebhookActionAndData` always returns `not_supported`: MCPOS EC webhooks are
+not connected, so session state changes only through the transport calls.
 
 Declined payments return `error`; an unavailable or ambiguous response returns
 `pending_authorization`, so Medusa cannot create an order as paid.

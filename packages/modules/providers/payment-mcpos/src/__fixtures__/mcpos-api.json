@@ -100,6 +100,25 @@
     "valid_currency_codes": {
       "eur": "EUR",
       "JPY": "JPY"
+    },
+    "invalid_session_currencies": [
+      null,
+      "",
+      123,
+      "  ",
+      "EU",
+      "EURO",
+      "eur",
+      "Eur",
+      "1EU",
+      "E U",
+      " EUR",
+      "€UR"
+    ],
+    "session_currency_scope_mismatch": {
+      "session": "EUR",
+      "request": "jpy",
+      "response": "JPY"
     }
   },
   "refund": {
