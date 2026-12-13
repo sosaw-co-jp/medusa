@@ -101,15 +101,16 @@ export class McposPostgresCatalogProjectionStore
         scope_key: key,
         external_version: next.externalVersion,
         fingerprint: next.fingerprint,
+        payload: JSON.stringify(next.payload),
       })
       await transaction(MCPOS_CATALOG_STATE_TABLE)
         .insert({
-        scope_key: key,
-        event_source: next.eventSource,
-        event_id: next.eventId,
-        external_version: next.externalVersion,
-        fingerprint: next.fingerprint,
-        payload: JSON.stringify(next.payload),
+          scope_key: key,
+          event_source: next.eventSource,
+          event_id: next.eventId,
+          external_version: next.externalVersion,
+          fingerprint: next.fingerprint,
+          payload: JSON.stringify(next.payload),
         })
         .onConflict("scope_key")
         .merge([
@@ -131,6 +132,23 @@ export class McposPostgresTaxSnapshotStore implements McposTaxSnapshotStore {
   constructor(private readonly manager: SqlEntityManager) {}
 
   async saveAtomically(
+    key: string,
+    snapshot: McposTaxDecisionSnapshot,
+    fingerprint: string
+  ): Promise<McposTaxDecisionSnapshot> {
+    try {
+      return await this.saveAtomicallyOnce(key, snapshot, fingerprint)
+    } catch (error) {
+      // Two deliveries may both observe an empty scope before either insert
+      // commits. The unique scope key turns the loser into an idempotent read.
+      if ((error as { code?: string })?.code === "23505") {
+        return this.saveAtomicallyOnce(key, snapshot, fingerprint)
+      }
+      throw error
+    }
+  }
+
+  private async saveAtomicallyOnce(
     key: string,
     snapshot: McposTaxDecisionSnapshot,
     fingerprint: string
