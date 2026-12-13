@@ -141,15 +141,20 @@ describe("MCPOS contract domain", () => {
     )
   })
 
-  it("rejects reverse order and same-version conflicts", async () => {
+  it("ignores reverse order and rejects same-version conflicts", async () => {
     const store = new CatalogStore()
     await applyMcposCatalogProjection(projection({ externalVersion: 2 }), context, store)
     await expect(
       applyMcposCatalogProjection(projection({ eventId: "event_0" }), context, store)
-    ).rejects.toThrow("older")
+    ).resolves.toBe("ignored")
+    expect(store.values.get("store_a|channel_a|jpy")?.externalVersion).toBe(2)
     await expect(
       applyMcposCatalogProjection(
-        projection({ externalVersion: 2, payload: { itemId: "different" } }),
+        projection({
+          eventId: "event_2_conflict",
+          externalVersion: 2,
+          payload: { itemId: "different" },
+        }),
         context,
         store
       )
@@ -176,6 +181,7 @@ describe("MCPOS contract domain", () => {
     await expect(
       applyMcposCatalogProjection(
         projection({
+          eventId: "event_store_b",
           storeId: "store_b",
           channelId: "channel_b",
           currencyCode: "USD",
@@ -186,7 +192,11 @@ describe("MCPOS contract domain", () => {
       )
     ).resolves.toBe("applied")
     await expect(
-      applyMcposCatalogProjection(projection({ currencyCode: "EUR" }), context, store)
+      applyMcposCatalogProjection(
+        projection({ eventId: "event_eur", currencyCode: "EUR" }),
+        context,
+        store
+      )
     ).rejects.toThrow("not supported")
   })
 
@@ -197,7 +207,11 @@ describe("MCPOS contract domain", () => {
       [2, "ListingAllocationChanged"],
     ] as const) {
       await expect(
-        applyMcposCatalogProjection(projection({ externalVersion: version, eventType }), context, store)
+        applyMcposCatalogProjection(
+          projection({ eventId: `event_${version}`, externalVersion: version, eventType }),
+          context,
+          store
+        )
       ).resolves.toBe("applied")
     }
   })

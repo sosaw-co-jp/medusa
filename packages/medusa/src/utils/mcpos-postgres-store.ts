@@ -103,26 +103,65 @@ export class McposPostgresCatalogProjectionStore
         fingerprint: next.fingerprint,
         payload: JSON.stringify(next.payload),
       })
-      await transaction(MCPOS_CATALOG_STATE_TABLE)
-        .insert({
-          scope_key: key,
-          event_source: next.eventSource,
-          event_id: next.eventId,
-          external_version: next.externalVersion,
-          fingerprint: next.fingerprint,
-          payload: JSON.stringify(next.payload),
-        })
-        .onConflict("scope_key")
-        .merge([
-          "event_source",
-          "event_id",
-          "external_version",
-          "fingerprint",
-          "payload",
-          "updated_at",
-        ])
+      // `FOR UPDATE` above locks nothing while the scope has no row, so two
+      // first deliveries can both get here. The guarded upsert is the CAS:
+      // PostgreSQL waits for the concurrent insert, locks the row, and only
+      // updates it when this event is newer (and matches expectedVersion).
+      const guards = [
+        `"${MCPOS_CATALOG_STATE_TABLE}".external_version < EXCLUDED.external_version`,
+      ]
+      const bindings: (string | number)[] = [
+        key,
+        next.eventSource,
+        next.eventId,
+        next.externalVersion,
+        next.fingerprint,
+        JSON.stringify(next.payload),
+      ]
+      if (next.expectedVersion !== undefined) {
+        guards.push(`"${MCPOS_CATALOG_STATE_TABLE}".external_version = ?`)
+        bindings.push(next.expectedVersion)
+      }
+      const upserted = await transaction.raw(
+        `INSERT INTO "${MCPOS_CATALOG_STATE_TABLE}"
+          (scope_key, event_source, event_id, external_version, fingerprint, payload)
+        VALUES (?, ?, ?, ?, ?, ?::jsonb)
+        ON CONFLICT (scope_key) DO UPDATE SET
+          event_source = EXCLUDED.event_source,
+          event_id = EXCLUDED.event_id,
+          external_version = EXCLUDED.external_version,
+          fingerprint = EXCLUDED.fingerprint,
+          payload = EXCLUDED.payload,
+          updated_at = now()
+        WHERE ${guards.join(" AND ")}
+        RETURNING external_version`,
+        bindings
+      )
+      if (upserted.rows.length) return "applied"
 
-      return "applied"
+      // A concurrent writer created the row first and it is now locked by the
+      // conflict check above, so this read sees the committed winner.
+      const winner = await transaction(MCPOS_CATALOG_STATE_TABLE)
+        .where({ scope_key: key })
+        .first()
+      const winnerVersion = Number(winner.external_version)
+      if (
+        next.expectedVersion !== undefined &&
+        winnerVersion !== next.expectedVersion
+      ) {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          `MCPOS projection expected version ${next.expectedVersion}, found ${winnerVersion}`
+        )
+      }
+      if (winnerVersion === next.externalVersion) {
+        throw new MedusaError(
+          MedusaError.Types.INVALID_DATA,
+          `MCPOS projection version ${next.externalVersion} conflicts with the stored event`
+        )
+      }
+      // The newer winner stays; this event is recorded in the inbox as stale.
+      return "ignored"
     })
   }
 }

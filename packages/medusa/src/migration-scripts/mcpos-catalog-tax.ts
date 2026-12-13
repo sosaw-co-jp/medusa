@@ -46,16 +46,19 @@ export const primaryKeys: Record<string, string[]> = {
   [MCPOS_TAX_SNAPSHOT_TABLE]: ["scope_key"],
 }
 
+type ColumnRow = {
+  column_name: string
+  data_type: string
+  is_nullable: "YES" | "NO"
+}
+
 export const validateMcposSchema = async (knex: any): Promise<void> => {
   for (const [table, columns] of Object.entries(requiredColumns)) {
-    const rows = await knex("information_schema.columns")
+    const rows: ColumnRow[] = await knex("information_schema.columns")
       .select("column_name", "data_type", "is_nullable")
       .where({ table_schema: "public", table_name: table })
-    const actual = new Map(
-      rows.map((row: { column_name: string; data_type: string; is_nullable: "YES" | "NO" }) => [
-        row.column_name,
-        row,
-      ])
+    const actual = new Map<string, ColumnRow>(
+      rows.map((row) => [row.column_name, row])
     )
     for (const [column, expected] of Object.entries(columns)) {
       const found = actual.get(column)
