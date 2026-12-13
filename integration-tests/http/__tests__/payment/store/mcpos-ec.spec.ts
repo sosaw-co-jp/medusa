@@ -314,31 +314,37 @@ medusaIntegrationTestRunner({
     })
 
     describe("card and token data", () => {
-      it("refuses client payment data and stores, returns and forwards none of it", async () => {
-        const { paymentCollection, response } = await createSession({
-          payment_token: SECRET_TOKEN,
-          card: { number: SECRET_PAN },
-        })
+      it("refuses client payment data before any persistence and never calls the transport", async () => {
+        const paymentModule = appContainer.resolve(Modules.PAYMENT)
+        const sessionService = (paymentModule as any).paymentSessionService_
+        const createSpy = jest.spyOn(sessionService, "create")
 
-        expect(response.status).toBeGreaterThanOrEqual(400)
-        expect(JSON.stringify(response.data)).not.toContain(SECRET_TOKEN)
-        expect(JSON.stringify(response.data)).not.toContain(SECRET_PAN)
+        try {
+          for (const data of [
+            { payment_token: SECRET_TOKEN, card: { number: SECRET_PAN } },
+            { anything: "x" },
+          ]) {
+            const { paymentCollection, response } = await createSession(data)
 
-        // The Payment Module created and then deleted the session row; nothing holds the secret.
-        const rows = await dbConnection.raw(
-          `select data::text as data from payment_session where payment_collection_id = ?`,
-          [paymentCollection.id]
-        )
-        for (const row of rows.rows) {
-          expect(row.data ?? "").not.toContain(SECRET_TOKEN)
-          expect(row.data ?? "").not.toContain(SECRET_PAN)
+            expect(response.status).toBe(400)
+            expect(JSON.stringify(response.data)).not.toContain(SECRET_TOKEN)
+            expect(JSON.stringify(response.data)).not.toContain(SECRET_PAN)
+
+            // Rejected by the route middleware: the Payment Module never inserted a row, not even
+            // a transient one that a WAL or replica could have captured.
+            expect(createSpy).not.toHaveBeenCalled()
+            const rows = await dbConnection.raw(
+              `select count(*)::int as count from payment_session where payment_collection_id = ?`,
+              [paymentCollection.id]
+            )
+            expect(rows.rows[0].count).toBe(0)
+            expect(await sessionRow(paymentCollection.id)).toBeUndefined()
+          }
+
+          expect(mcposTestTransportState().calls).toEqual([])
+        } finally {
+          createSpy.mockRestore()
         }
-        const live = await sessionRow(paymentCollection.id)
-        expect(live).toBeUndefined()
-        expect(JSON.stringify(mcposTestTransportState().calls)).not.toContain(
-          SECRET_TOKEN
-        )
-        expect(callsOf("initiate")).toHaveLength(0)
       })
 
       it("keeps session data limited to opaque public fields", async () => {

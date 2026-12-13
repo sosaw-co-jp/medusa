@@ -6,6 +6,8 @@ registered outside tests**: the module provider loader calls `validateOptions` a
 
 ## Using this package
 
+The package is `private: true` and has no changeset: it is never published.
+
 There is no production use yet. Three prerequisites are missing, and the guard stays until all exist:
 
 1. The MCPOS EC OpenAPI contract (#263). HTTP paths and payloads stay outside this package;
@@ -13,8 +15,13 @@ There is no production use yet. Three prerequisites are missing, and the guard s
 2. A sanctioned ephemeral card/token handoff. `completeCartWorkflow` calls `authorizePaymentSession`
    with no context, and session `data` is persisted (`{ ...input.data, ...providerData }`) and returned to
    storefront clients, so Medusa has no channel that reaches `authorizePayment` without storing the
-   secret. The provider therefore takes no card or token at all: `initiatePayment`, `updatePayment` and
-   `authorizePayment` reject any client data key outside the opaque public fields.
+   secret. The provider therefore takes no card or token at all. The Payment Module inserts the session
+   with the request `data` before it calls the provider, so a provider-side reject is too late: the
+   `POST /store|admin/payment-collections/:id/payment-sessions` middleware
+   (`packages/medusa/src/api/utils/middlewares/reject-ec-payment-session-data.ts`) answers 400 for any
+   non-empty `data` on a `pp_mcpos-ec_*` provider, before the workflow runs. `initiatePayment`,
+   `updatePayment` and `authorizePayment` still reject any client data key outside the opaque public
+   fields as a second layer.
 3. An EC-only void/refund contract. When cart completion fails after a capture, Medusa compensates
    with `cancelPayment` and then a refund. Per MCPOS #265 / spec #262, EC refunds never use the ordinary
    MCPOS Payment, E5, or Refund APIs, so `refundPayment` throws `NOT_ALLOWED` before any transport call.

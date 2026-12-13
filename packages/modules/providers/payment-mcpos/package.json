@@ -1,7 +1,8 @@
 {
   "name": "@medusajs/payment-mcpos",
   "version": "2.23.2",
-  "description": "MCPOS EC payment provider foundation for Medusa (not registrable outside tests)",
+  "private": true,
+  "description": "MCPOS EC payment provider foundation for Medusa (private, test-only; not published)",
   "main": "dist/index.js",
   "repository": {
     "type": "git",
