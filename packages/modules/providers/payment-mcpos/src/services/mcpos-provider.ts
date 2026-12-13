@@ -52,7 +52,7 @@ class McposProviderService extends AbstractPaymentProvider<McposOptions> {
   }
 
   async initiatePayment({ amount, currency_code, context }: InitiatePaymentInput): Promise<InitiatePaymentOutput> {
-    const currency = currency_code.toUpperCase()
+    const currency = normalizeCurrencyCode(currency_code)
     const minor = toMinorUnits(amount, currency)
     const result = await this.transport_.initiate({
       amount: minor,
@@ -118,9 +118,17 @@ class McposProviderService extends AbstractPaymentProvider<McposOptions> {
     return this.mutate("capture", data, context?.idempotency_key)
   }
 
-  async refundPayment({ data, context, amount }: RefundPaymentInput): Promise<RefundPaymentOutput> {
-    const session = data as unknown as McposSessionData
-    return this.mutate("refund", data, context?.idempotency_key, { amount_minor: toMinorUnits(amount, session.currency) })
+  /**
+   * Refunds are not supported. Per MCPOS #265 / spec #262, EC refunds are recorded only in
+   * ec_payments and the EC audit log, never through the ordinary MCPOS Refund/Payment/E5 path,
+   * and the EC-only refund contract is not connected to this package yet. Failing here, before
+   * any transport call, makes Medusa mark its pending refund as failed instead of reaching MCPOS.
+   */
+  async refundPayment(_input: RefundPaymentInput): Promise<RefundPaymentOutput> {
+    throw new MedusaError(
+      MedusaError.Types.NOT_ALLOWED,
+      "MCPOS EC refunds are not supported: the EC-only refund contract is not connected, and ordinary MCPOS refunds must not be used"
+    )
   }
 
   async cancelPayment({ data, context }: CancelPaymentInput): Promise<CancelPaymentOutput> {
@@ -131,7 +139,7 @@ class McposProviderService extends AbstractPaymentProvider<McposOptions> {
     return { data: this.publicData(data) }
   }
 
-  protected async mutate(operation: "capture" | "refund" | "cancel", data: Record<string, unknown> | undefined, idempotencyKey: string | undefined, extra?: Record<string, unknown>) {
+  protected async mutate(operation: "capture" | "cancel", data: Record<string, unknown> | undefined, idempotencyKey: string | undefined) {
     const session = data as unknown as McposSessionData
     const common = {
       paymentId: session.payment_id,
@@ -140,11 +148,9 @@ class McposProviderService extends AbstractPaymentProvider<McposOptions> {
     }
     const result = operation === "capture"
       ? await this.transport_.capture(common)
-      : operation === "cancel"
-        ? await this.transport_.cancel(common)
-        : await this.transport_.refund({ ...common, amount_minor: Number(extra?.amount_minor) })
+      : await this.transport_.cancel(common)
     this.assertCurrency(session.currency, result.currency)
-    const expected = operation === "capture" ? "captured" : operation === "refund" ? "refunded" : "canceled"
+    const expected = operation === "capture" ? "captured" : "canceled"
     if (result.status !== expected) {
       if (result.status === "unknown" || result.status === "pending") {
         this.logger_.warn(`MCPOS EC ${operation} is awaiting reconciliation`)
@@ -199,6 +205,14 @@ class McposProviderService extends AbstractPaymentProvider<McposOptions> {
   protected needsReconciliation(status: string) {
     return status === "authorized" || status === "pending" || status === "unknown"
   }
+}
+
+/** Accepts only a three-letter ISO 4217-style code (all lower or all upper case) and returns it upper-cased. */
+export function normalizeCurrencyCode(value: unknown): string {
+  if (typeof value !== "string" || !/^(?:[a-z]{3}|[A-Z]{3})$/.test(value)) {
+    throw new MedusaError(MedusaError.Types.INVALID_DATA, "MCPOS EC currency_code must be a three-letter currency code")
+  }
+  return value.toUpperCase()
 }
 
 const CURRENCY_EXPONENTS: Record<string, number> = { BHD: 3, JOD: 3, KWD: 3, OMR: 3, TND: 3, JPY: 0, KRW: 0 }

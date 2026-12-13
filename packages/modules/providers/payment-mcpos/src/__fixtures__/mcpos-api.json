@@ -1,24 +1,109 @@
 {
   "note": "Temporary response fixture until MCPOS OpenAPI #263 is integrated; no endpoint or payload contract is fixed here.",
   "responses": {
-    "initiate": { "paymentId": "pay_fixture_1", "currency": "EUR" },
-    "authorize_captured": { "status": "captured", "currency": "EUR" },
-    "authorize_only": { "status": "authorized", "currency": "EUR" },
-    "status_authorize_only": { "status": "authorized", "currency": "EUR" },
-    "authorize_declined": { "status": "declined", "currency": "EUR" },
-    "authorize_timeout_or_duplicate": { "status": "unknown", "currency": "EUR" },
-    "status_after_timeout": { "status": "captured", "currency": "EUR" },
-    "parallel_retry": { "status": "captured", "currency": "EUR" },
-    "capture_unknown": { "status": "unknown", "currency": "EUR" },
-    "refund_unknown": { "status": "unknown", "currency": "EUR" },
-    "cancel_unknown": { "status": "unknown", "currency": "EUR" },
-    "capture_wrong_status": { "status": "refunded", "currency": "EUR" },
-    "refund_wrong_status": { "status": "captured", "currency": "EUR" },
-    "cancel_wrong_status": { "status": "captured", "currency": "EUR" },
-    "timeout_then_status": { "first": { "status": "unknown", "currency": "EUR" }, "later": { "status": "captured", "currency": "EUR" } },
-    "duplicate_retry": { "status": "unknown", "currency": "EUR" },
-    "currency_mismatch": { "status": "captured", "currency": "JPY" },
-    "missing_or_invalid_currency": [null, "", "EU", "eur", "1EUR"],
-    "invalid_amounts": ["-1", "NaN", "Infinity", "12x", "9007199254740992", "1.001 EUR", "1.1 JPY"]
+    "initiate": {
+      "paymentId": "pay_fixture_1",
+      "currency": "EUR"
+    },
+    "authorize_captured": {
+      "status": "captured",
+      "currency": "EUR"
+    },
+    "authorize_only": {
+      "status": "authorized",
+      "currency": "EUR"
+    },
+    "status_authorize_only": {
+      "status": "authorized",
+      "currency": "EUR"
+    },
+    "authorize_declined": {
+      "status": "declined",
+      "currency": "EUR"
+    },
+    "authorize_timeout_or_duplicate": {
+      "status": "unknown",
+      "currency": "EUR"
+    },
+    "status_after_timeout": {
+      "status": "captured",
+      "currency": "EUR"
+    },
+    "parallel_retry": {
+      "status": "captured",
+      "currency": "EUR"
+    },
+    "capture_unknown": {
+      "status": "unknown",
+      "currency": "EUR"
+    },
+    "cancel_unknown": {
+      "status": "unknown",
+      "currency": "EUR"
+    },
+    "capture_wrong_status": {
+      "status": "refunded",
+      "currency": "EUR"
+    },
+    "cancel_wrong_status": {
+      "status": "captured",
+      "currency": "EUR"
+    },
+    "timeout_then_status": {
+      "first": {
+        "status": "unknown",
+        "currency": "EUR"
+      },
+      "later": {
+        "status": "captured",
+        "currency": "EUR"
+      }
+    },
+    "duplicate_retry": {
+      "status": "unknown",
+      "currency": "EUR"
+    },
+    "currency_mismatch": {
+      "status": "captured",
+      "currency": "JPY"
+    },
+    "missing_or_invalid_currency": [
+      null,
+      "",
+      "EU",
+      "eur",
+      "1EUR"
+    ],
+    "invalid_amounts": [
+      "-1",
+      "NaN",
+      "Infinity",
+      "12x",
+      "9007199254740992",
+      "1.001 EUR",
+      "1.1 JPY"
+    ]
+  },
+  "inputs": {
+    "invalid_currency_codes": [
+      null,
+      "",
+      "  ",
+      "EU",
+      "EURO",
+      "eUr",
+      "1EU",
+      "E U",
+      "€UR",
+      " eur"
+    ],
+    "valid_currency_codes": {
+      "eur": "EUR",
+      "JPY": "JPY"
+    }
+  },
+  "refund": {
+    "supported": false,
+    "reason": "MCPOS #265 / spec #262: EC refunds are recorded only in ec_payments and the EC audit; the ordinary MCPOS Refund/Payment/E5 path must not be called, and the EC-only refund contract is not connected."
   }
 }

@@ -1,4 +1,5 @@
-import McposProviderService, { toMinorUnits } from "../mcpos-provider"
+import McposProviderService, { normalizeCurrencyCode, toMinorUnits } from "../mcpos-provider"
+import fixture from "../../__fixtures__/mcpos-api.json"
 import { PaymentSessionStatus } from "@medusajs/framework/utils"
 import { McposTransport } from "../../types"
 
@@ -8,7 +9,6 @@ const transport = (overrides: Partial<McposTransport> = {}): McposTransport => (
   authorize: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
   status: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
   capture: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
-  refund: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
   cancel: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
   ...overrides,
 })
@@ -26,7 +26,7 @@ describe("MCPOS EC payment boundary", () => {
   it("allows completion only after immediate capture confirmation", async () => {
     const t = transport()
     const result = await provider(t).authorizePayment({
-      data: { payment_id: "pay_1", status: "pending", client: { payment_token: "tok_secret" } },
+      data: { payment_id: "pay_1", currency: "EUR", status: "pending", client: { payment_token: "tok_secret" } },
       context: { idempotency_key: "auth_1" },
     })
     expect(result.status).toBe(PaymentSessionStatus.CAPTURED)
@@ -37,16 +37,16 @@ describe("MCPOS EC payment boundary", () => {
 
   it.each(["unknown", "pending"] as const)("keeps %s authorization non-orderable", async (status) => {
     const result = await provider(transport({ authorize: jest.fn().mockResolvedValue({ status, currency: "EUR" }) })).authorizePayment({
-      data: { payment_id: "pay_1", status: "pending" },
+      data: { payment_id: "pay_1", currency: "EUR", status: "pending" },
       context: { idempotency_key: "auth_unknown" },
     })
     expect(result.status).toBe(PaymentSessionStatus.PENDING_AUTHORIZATION)
-    expect(result.data).toEqual(expect.objectContaining({ reconciliation: status === "unknown" ? "awaiting_reconciliation" : null }))
+    expect(result.data).toEqual(expect.objectContaining({ reconciliation: "awaiting_reconciliation" }))
   })
 
   it("keeps declined status as an error", async () => {
     const result = await provider(transport({ authorize: jest.fn().mockResolvedValue({ status: "declined", currency: "EUR" }) })).authorizePayment({
-      data: { payment_id: "pay_1", status: "pending" },
+      data: { payment_id: "pay_1", currency: "EUR", status: "pending" },
       context: { idempotency_key: "auth_declined" },
     })
     expect(result.status).toBe(PaymentSessionStatus.ERROR)
@@ -76,13 +76,27 @@ describe("MCPOS EC payment boundary", () => {
     expect(t.capture).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: "medusa:ec:capture:cap_1", scope: { storeId: "store_1", channel: "ec", transactionId: "pay_1", currency: "EUR" } }))
   })
 
-  it("marks mutation timeout/unknown for reconciliation instead of success", async () => {
-    const result = provider(transport({ refund: jest.fn().mockResolvedValue({ status: "unknown", currency: "EUR" }) })).refundPayment({
+  it.each(["capture", "cancel"] as const)("marks %s timeout/unknown for reconciliation instead of success", async (operation) => {
+    const t = transport({ [operation]: jest.fn().mockResolvedValue({ status: "unknown", currency: "EUR" }) } as Partial<McposTransport>)
+    const input = { data: { payment_id: "pay_1", currency: "EUR", status: "captured" }, context: { idempotency_key: `${operation}_1` } }
+    const result = operation === "capture" ? provider(t).capturePayment(input) : provider(t).cancelPayment(input)
+    await expect(result).rejects.toThrow("requires reconciliation")
+  })
+
+  it("refuses refunds without calling any MCPOS transport", async () => {
+    expect(fixture.refund.supported).toBe(false)
+    const t = transport()
+    const refund = jest.fn()
+    ;(t as unknown as Record<string, unknown>).refund = refund
+    await expect(provider(t).refundPayment({
       amount: "1.25",
       data: { payment_id: "pay_1", currency: "EUR", status: "captured" },
       context: { idempotency_key: "refund_1" },
-    })
-    await expect(result).rejects.toThrow("requires reconciliation")
+    })).rejects.toThrow("refunds are not supported")
+    expect(refund).not.toHaveBeenCalled()
+    for (const fn of Object.values(t)) {
+      expect(fn).not.toHaveBeenCalled()
+    }
   })
 
   it("reuses the same operation key for replay and parallel retry", async () => {
@@ -95,24 +109,19 @@ describe("MCPOS EC payment boundary", () => {
   })
 
   it("can reconcile a timeout result through a later status query", async () => {
-    const t = transport({ status: jest.fn().mockResolvedValue({ status: "captured" }) })
+    const t = transport({ status: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }) })
     const result = await provider(t).getPaymentStatus({ data: { payment_id: "pay_1", currency: "EUR", status: "pending" } })
     expect(result.status).toBe(PaymentSessionStatus.CAPTURED)
   })
 
   it.each([
     ["capture", "refunded"],
-    ["refund", "captured"],
     ["cancel", "captured"],
   ] as const)("rejects an operation-mismatched status for %s", async (operation, status) => {
     const t = transport({ [operation]: jest.fn().mockResolvedValue({ status, currency: "EUR" }) } as Partial<McposTransport>)
     const data = { payment_id: "pay_1", currency: "EUR", status: "captured" }
     const input = { data, context: { idempotency_key: `${operation}_wrong` } }
-    const result = operation === "capture"
-      ? provider(t).capturePayment(input)
-      : operation === "refund"
-        ? provider(t).refundPayment({ ...input, amount: "1.00" })
-        : provider(t).cancelPayment(input)
+    const result = operation === "capture" ? provider(t).capturePayment(input) : provider(t).cancelPayment(input)
     await expect(result).rejects.toThrow("returned an invalid status")
   })
 
@@ -138,5 +147,28 @@ describe("MCPOS EC payment boundary", () => {
       data: { payment_id: "pay_1", currency: "EUR", status: "pending" },
       context: { idempotency_key: "bad_currency" },
     })).rejects.toThrow("currency does not match")
+  })
+
+  it.each(fixture.inputs.invalid_currency_codes)("rejects invalid input currency_code %p before calling MCPOS", async (currency_code) => {
+    const t = transport()
+    await expect(provider(t).initiatePayment({
+      amount: "1.00",
+      currency_code: currency_code as string,
+      context: { idempotency_key: "bad_input_currency" },
+    })).rejects.toThrow("currency_code must be a three-letter currency code")
+    expect(t.initiate).not.toHaveBeenCalled()
+  })
+
+  it("rejects a missing input currency_code before calling MCPOS", async () => {
+    const t = transport()
+    await expect(provider(t).initiatePayment({
+      amount: "1.00",
+      context: { idempotency_key: "missing_input_currency" },
+    } as any)).rejects.toThrow("currency_code must be a three-letter currency code")
+    expect(t.initiate).not.toHaveBeenCalled()
+  })
+
+  it.each(Object.entries(fixture.inputs.valid_currency_codes))("normalizes valid currency_code %s to %s", (input, expected) => {
+    expect(normalizeCurrencyCode(input)).toBe(expected)
   })
 })
