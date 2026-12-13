@@ -90,6 +90,7 @@ export class McposPostgresCatalogProjectionStore
           scope_key: key,
           external_version: next.externalVersion,
           fingerprint: next.fingerprint,
+          payload: JSON.stringify(next.payload),
         })
         return "ignored"
       }
@@ -103,11 +104,12 @@ export class McposPostgresCatalogProjectionStore
       })
       await transaction(MCPOS_CATALOG_STATE_TABLE)
         .insert({
-          scope_key: key,
-          event_source: next.eventSource,
-          event_id: next.eventId,
-          external_version: next.externalVersion,
-          fingerprint: next.fingerprint,
+        scope_key: key,
+        event_source: next.eventSource,
+        event_id: next.eventId,
+        external_version: next.externalVersion,
+        fingerprint: next.fingerprint,
+        payload: JSON.stringify(next.payload),
         })
         .onConflict("scope_key")
         .merge([
@@ -115,6 +117,7 @@ export class McposPostgresCatalogProjectionStore
           "event_id",
           "external_version",
           "fingerprint",
+          "payload",
           "updated_at",
         ])
 

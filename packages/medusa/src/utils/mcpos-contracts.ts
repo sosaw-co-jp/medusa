@@ -26,6 +26,7 @@ export type McposCatalogProjectionState = {
   eventSource: string
   eventId: string
   fingerprint: string
+  payload: Record<string, unknown>
 }
 
 /** The inbox insert and version compare/update must be one DB transaction, unique event_id constraint, or equivalent atomic CAS. */
@@ -107,6 +108,7 @@ export const applyMcposCatalogProjection = async (
       externalVersion: projection.externalVersion,
       eventSource: projection.eventSource,
       eventId: projection.eventId,
+      payload: projection.payload,
       fingerprint: canonicalFingerprint({
         eventType: projection.eventType,
         storeId: projection.storeId,

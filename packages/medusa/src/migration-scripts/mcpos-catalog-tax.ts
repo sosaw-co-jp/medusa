@@ -6,6 +6,49 @@ import {
   MCPOS_TAX_SNAPSHOT_TABLE,
 } from "../utils/mcpos-postgres-store"
 
+const requiredColumns: Record<string, string[]> = {
+  [MCPOS_CATALOG_STATE_TABLE]: [
+    "scope_key",
+    "event_source",
+    "event_id",
+    "external_version",
+    "fingerprint",
+    "payload",
+  ],
+  [MCPOS_CATALOG_INBOX_TABLE]: [
+    "event_source",
+    "event_id",
+    "scope_key",
+    "external_version",
+    "fingerprint",
+  ],
+  [MCPOS_TAX_SNAPSHOT_TABLE]: [
+    "scope_key",
+    "tax_decision_id",
+    "store_id",
+    "channel_id",
+    "currency_code",
+    "tax_version",
+    "valid_from",
+    "valid_until",
+    "snapshot",
+    "fingerprint",
+  ],
+}
+
+export const validateMcposSchema = async (knex: any): Promise<void> => {
+  for (const [table, columns] of Object.entries(requiredColumns)) {
+    const rows = await knex("information_schema.columns")
+      .select("column_name")
+      .where({ table_schema: "public", table_name: table })
+    const actual = new Set(rows.map((row: { column_name: string }) => row.column_name))
+    const missing = columns.filter((column) => !actual.has(column))
+    if (missing.length) {
+      throw new Error(`MCPOS migration schema mismatch for ${table}: ${missing.join(", ")}`)
+    }
+  }
+}
+
 /** Registered with Medusa's migration-script runner; reruns are idempotent. */
 export const up = async ({ container }: ExecArgs): Promise<void> => {
   const knex = container.resolve<any>(ContainerRegistrationKeys.PG_CONNECTION)
@@ -17,6 +60,7 @@ export const up = async ({ container }: ExecArgs): Promise<void> => {
         event_id text NOT NULL,
         external_version bigint NOT NULL,
         fingerprint text NOT NULL,
+        payload jsonb NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now()
       );
@@ -45,7 +89,10 @@ export const up = async ({ container }: ExecArgs): Promise<void> => {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS "IDX_mcpos_tax_snapshot_scope"
         ON "${MCPOS_TAX_SNAPSHOT_TABLE}" (tax_decision_id, store_id, channel_id, currency_code);
+      ALTER TABLE "${MCPOS_CATALOG_STATE_TABLE}"
+        ADD COLUMN IF NOT EXISTS payload jsonb NOT NULL DEFAULT '{}'::jsonb;
     `)
+    await validateMcposSchema(transaction)
   })
 }
 

@@ -16,7 +16,7 @@ class CatalogStore {
   applyAtomically = async (
     key: string,
     next: McposCatalogProjectionState
-  ): Promise<"applied" | "duplicate"> => {
+  ): Promise<"applied" | "duplicate" | "ignored"> => {
     const seen = this.inbox.get(next.eventId)
     if (seen) return seen === next.fingerprint ? "duplicate" : this.conflict()
     const current = this.values.get(key)
@@ -136,6 +136,9 @@ describe("MCPOS contract domain", () => {
       applyMcposCatalogProjection(projection(), context, store),
     ])
     expect(results.sort()).toEqual(["applied", "duplicate"])
+    expect(store.values.get("store_a|channel_a|jpy")?.payload).toEqual(
+      projection().payload
+    )
   })
 
   it("rejects reverse order and same-version conflicts", async () => {
