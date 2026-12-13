@@ -20,7 +20,17 @@ class CatalogStore {
     const seen = this.inbox.get(next.eventId)
     if (seen) return seen === next.fingerprint ? "duplicate" : this.conflict()
     const current = this.values.get(key)
-    if (current && next.externalVersion < current.externalVersion) return this.reverse()
+    if (
+      current &&
+      next.expectedVersion !== undefined &&
+      next.expectedVersion !== current.externalVersion
+    ) {
+      return this.reverse()
+    }
+    if (current && next.externalVersion < current.externalVersion) {
+      this.inbox.set(next.eventId, next.fingerprint)
+      return "ignored"
+    }
     if (current && next.externalVersion === current.externalVersion) {
       return current.fingerprint === next.fingerprint ? "duplicate" : this.conflict()
     }
@@ -141,6 +151,20 @@ describe("MCPOS contract domain", () => {
         store
       )
     ).rejects.toThrow("conflicts")
+  })
+
+  it("accepts an initial version gap and ignores later stale events", async () => {
+    const store = new CatalogStore()
+    await expect(
+      applyMcposCatalogProjection(projection({ externalVersion: 7 }), context, store)
+    ).resolves.toBe("applied")
+    await expect(
+      applyMcposCatalogProjection(
+        projection({ eventId: "stale", externalVersion: 3 }),
+        context,
+        store
+      )
+    ).resolves.toBe("ignored")
   })
 
   it("isolates versions by store, channel, and currency", async () => {

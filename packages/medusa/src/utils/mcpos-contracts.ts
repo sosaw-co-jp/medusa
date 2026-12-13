@@ -22,7 +22,7 @@ export type McposCatalogProjection = {
 
 export type McposCatalogProjectionState = {
   externalVersion: number
-  expectedVersion: number
+  expectedVersion?: number
   eventSource: string
   eventId: string
   fingerprint: string
@@ -42,7 +42,7 @@ export type McposCatalogProjectionContext = {
   isCurrencySupported: (currencyCode: string, storeId: string) => Promise<boolean>
 }
 
-export type McposProjectionResult = "applied" | "duplicate"
+export type McposProjectionResult = "applied" | "duplicate" | "ignored"
 
 const contractError = (message: string): MedusaError =>
   new MedusaError(MedusaError.Types.INVALID_DATA, message)
@@ -105,7 +105,6 @@ export const applyMcposCatalogProjection = async (
     catalogProjectionKey({ ...projection, currencyCode }),
     {
       externalVersion: projection.externalVersion,
-      expectedVersion: projection.externalVersion - 1,
       eventSource: projection.eventSource,
       eventId: projection.eventId,
       fingerprint: canonicalFingerprint({
