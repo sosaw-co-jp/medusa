@@ -67,13 +67,7 @@
       "status": "captured",
       "currency": "JPY"
     },
-    "missing_or_invalid_currency": [
-      null,
-      "",
-      "EU",
-      "eur",
-      "1EUR"
-    ],
+    "missing_or_invalid_currency": [null, "", "EU", "eur", "1EUR"],
     "invalid_amounts": [
       "-1",
       "NaN",

@@ -1,13 +1,12 @@
 # @medusajs/payment-mcpos
 
-MCPOS EC payment boundary for Medusa. It delegates transport details to an
-injected interface, uses idempotency keys and scoped operations, stores only
-opaque provider identifiers, and keeps failed or ambiguous authorization
-attempts non-authorized.
+MCPOS EC payment provider **foundation** for Medusa. It is not connected and refuses to load
+outside tests (`NODE_ENV=test` with an explicit `testOnlyTransport`), because the MCPOS EC OpenAPI
+contract (#263), a sanctioned card/token handoff, and an EC-only void/refund contract do not exist yet.
 
-Refunds are not supported: per MCPOS #265 and spec #262, EC payments and
-refunds are recorded only in `ec_payments` and the EC audit log, never through
-the ordinary MCPOS Payment, E5, or Refund path. Until an EC-only refund contract
-is connected, `refundPayment` fails with `NOT_ALLOWED` without contacting MCPOS.
+The provider never returns `pending_authorization` (which would let `completeCartWorkflow` create an
+unpaid order), only treats an MCPOS-confirmed capture as orderable, voids authorized-only results,
+accepts no card or token data, and uses operation-specific idempotency keys. Refunds fail with
+`NOT_ALLOWED` without contacting MCPOS, per MCPOS #265 and spec #262.
 
-See [AGENTS.md](./AGENTS.md) for registration and contract details.
+See [AGENTS.md](./AGENTS.md) for the status contract and test registration.

@@ -1,44 +1,71 @@
 # @medusajs/payment-mcpos
 
-Payment Module provider for the MCPOS EC payment API.
+Payment Module provider foundation for the MCPOS EC payment API. It is **not connected and cannot be
+registered outside tests**: the module provider loader calls `validateOptions` at boot, and it throws
+`NOT_ALLOWED` unless `NODE_ENV` is `test` and a `testOnlyTransport` is passed.
 
 ## Using this package
 
-Register `@medusajs/payment-mcpos` as a Payment Module provider with `storeId` and `channel`, and inject
-an implementation of `McposTransport`. Every operation carries store, channel,
-and transaction scope. HTTP endpoint and payload details are deliberately
-outside this package until MCPOS #263 is integrated. `initiatePayment` accepts
-only a three-letter `currency_code` (all lower or all upper case) and rejects
-anything else before calling the transport. It stores the currency upper-cased
-in the session, and every later operation that calls the transport
-(`authorizePayment`, `getPaymentStatus`, `capturePayment`, `cancelPayment`)
-first requires a `payment_id` and an upper-case three-letter session currency,
-and rejects anything else without contacting MCPOS. Responses must carry the
-same currency as the session scope. `updatePayment` rejects a `currency_code`
-that differs from the session currency; a currency change needs a new session.
+There is no production use yet. Three prerequisites are missing, and the guard stays until all exist:
+
+1. The MCPOS EC OpenAPI contract (#263). HTTP paths and payloads stay outside this package;
+   `McposTransport` is the boundary, and the fixture under `src/__fixtures__` is not a wire contract.
+2. A sanctioned ephemeral card/token handoff. `completeCartWorkflow` calls `authorizePaymentSession`
+   with no context, and session `data` is persisted (`{ ...input.data, ...providerData }`) and returned to
+   storefront clients, so Medusa has no channel that reaches `authorizePayment` without storing the
+   secret. The provider therefore takes no card or token at all: `initiatePayment`, `updatePayment` and
+   `authorizePayment` reject any client data key outside the opaque public fields.
+3. An EC-only void/refund contract. When cart completion fails after a capture, Medusa compensates
+   with `cancelPayment` and then a refund. Per MCPOS #265 / spec #262, EC refunds never use the ordinary
+   MCPOS Payment, E5, or Refund APIs, so `refundPayment` throws `NOT_ALLOWED` before any transport call.
+
+Tests register it like this (see `integration-tests/http/medusa-config.js`):
+
+```js
+{
+  resolve: "@medusajs/payment-mcpos",
+  id: "mcpos",
+  options: { storeId: "store_test", channel: "ec", testOnlyTransport: fakeTransport },
+}
+```
+
+The provider id is `pp_mcpos-ec_<id>`. The package exports the `McposTransport` and related types.
 
 ## Architecture
 
-The provider uses an EC-only transport boundary and treats an unavailable or
-ambiguous or authorized-only result as `pending_authorization` with reconciliation required, never
-as a successful payment. Per MCPOS #265 and spec #262, EC payments and refunds
-are recorded only in `ec_payments` and the EC audit log; this provider never
-calls the ordinary MCPOS Payment, E5, or Refund APIs. `McposTransport` has no
-refund operation, and `refundPayment` throws `NOT_ALLOWED` before any transport
-call, so Medusa marks its pending refund as failed. Refund support needs a
-confirmed EC-only refund contract first.
+Status contract with the Payment Module and `completeCartWorkflow`:
+
+- Only an MCPOS-confirmed `captured` result returns `captured`, the only orderable status.
+- It never returns `pending_authorization`: `completeCartWorkflow` deliberately creates an order without
+  a payment for that status (deferred methods such as bank transfer).
+- `unknown` / `pending` (and any status query that is not final) return `requires_more` with
+  `reconciliation: "awaiting_reconciliation"`. `authorizePaymentSession` throws for it, the workflow
+  rolls back the order, and the session stays retryable with the same authorize key.
+- `authorized` without capture is voided at once through `transport.cancel`. A confirmed void returns
+  `error`; an unconfirmed or failed void returns `requires_more` with reconciliation required.
+- `declined` / `error` return `error`; `canceled` / `refunded` return `canceled`.
+
+Idempotency keys are `medusa:ec:<operation>:<value>`. `initiate`, `authorize` and `capture` require
+`context.idempotency_key` (the Payment Module passes the session id and the capture id). `cancel`
+always uses `medusa:ec:cancel:<MCPOS payment_id>`: one MCPOS payment is canceled at most once, and the
+Payment Module's compensation after a failed DB write passes no key at all.
+
+Every transport call carries store, channel, transaction (`payment_id`) and currency scope. Currency
+codes must be three letters; sessions store them upper-cased, and responses must match the session.
 
 ## Development
 
-Run `yarn test` and `yarn build` from this package.
+Run `yarn test` and `yarn build` from this package. The workflow-level tests are
+`integration-tests/http/__tests__/payment/store/mcpos-ec.spec.ts` (order gate, card/token data,
+compensation).
 
 ## Gotchas
 
-`getWebhookActionAndData` always returns `not_supported`: MCPOS EC webhooks are
-not connected, so session state changes only through the transport calls.
-
-Declined payments return `error`; an unavailable or ambiguous response returns
-`pending_authorization`, so Medusa cannot create an order as paid.
-This package does not implement an EC ledger, audit log, inbox, or durable
-reconciliation worker; unknown mutations throw and remain non-successful until
-an owning reconciliation system resolves them.
+- `getWebhookActionAndData` always returns `not_supported`; MCPOS EC webhooks are not connected.
+- A captured payment whose cart completion fails is canceled with the cancel key; whether MCPOS can
+  cancel a captured EC payment is part of the missing void/refund contract. If it cannot, the refund
+  compensation fails with `NOT_ALLOWED` and the payment needs manual reconciliation. Medusa core
+  then loses the local record: `refundPaymentsStep` only logs the refund failure, and
+  `refundPaymentAndRecreatePaymentSessionWorkflow` deletes the session and payment before trying to
+  recreate a session (which this provider rejects). The integration test pins this behavior.
+- This package has no EC ledger, audit log, inbox, or durable reconciliation worker.

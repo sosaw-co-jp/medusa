@@ -1,14 +1,36 @@
 {
   "name": "@medusajs/payment-mcpos",
   "version": "2.23.2",
-  "description": "MCPOS EC payment provider for Medusa",
+  "description": "MCPOS EC payment provider foundation for Medusa (not registrable outside tests)",
   "main": "dist/index.js",
-  "files": ["dist", "AGENTS.md", "CLAUDE.md"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/medusajs/medusa.git",
+    "directory": "packages/modules/providers/payment-mcpos"
+  },
+  "files": [
+    "dist",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "!dist/**/__tests__",
+    "!dist/**/__mocks__",
+    "!dist/**/__fixtures__"
+  ],
+  "llms": "https://docs.medusajs.com/llms.txt",
+  "llmsFull": "https://docs.medusajs.com/llms-full.txt",
+  "mcpServer": "https://docs.medusajs.com/mcp",
+  "engines": {
+    "node": ">=22.22.0"
+  },
   "license": "MIT",
   "scripts": {
     "test": "../../../../node_modules/.bin/jest --passWithNoTests src",
     "build": "yarn run -T rimraf dist && yarn run -T tsc --build ./tsconfig.json"
   },
-  "peerDependencies": { "@medusajs/framework": "2.23.2" },
-  "devDependencies": { "@medusajs/framework": "2.23.2" }
+  "peerDependencies": {
+    "@medusajs/framework": "2.23.2"
+  },
+  "devDependencies": {
+    "@medusajs/framework": "2.23.2"
+  }
 }

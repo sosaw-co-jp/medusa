@@ -4149,6 +4149,16 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@medusajs/payment-mcpos@workspace:*, @medusajs/payment-mcpos@workspace:packages/modules/providers/payment-mcpos":
+  version: 0.0.0-use.local
+  resolution: "@medusajs/payment-mcpos@workspace:packages/modules/providers/payment-mcpos"
+  dependencies:
+    "@medusajs/framework": "npm:2.23.2"
+  peerDependencies:
+    "@medusajs/framework": 2.23.2
+  languageName: unknown
+  linkType: soft
+
 "@medusajs/payment-stripe@npm:2.23.2, @medusajs/payment-stripe@workspace:packages/modules/providers/payment-stripe":
   version: 0.0.0-use.local
   resolution: "@medusajs/payment-stripe@workspace:packages/modules/providers/payment-stripe"
@@ -14530,6 +14540,7 @@ __metadata:
     "@medusajs/loyalty-plugin": "workspace:^"
     "@medusajs/medusa": "workspace:*"
     "@medusajs/modules-sdk": "workspace:^"
+    "@medusajs/payment-mcpos": "workspace:*"
     "@medusajs/pricing": "workspace:^"
     "@medusajs/product": "workspace:^"
     "@medusajs/promotion": "workspace:^"
