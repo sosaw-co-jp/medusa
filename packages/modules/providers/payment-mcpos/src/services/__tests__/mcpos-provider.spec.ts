@@ -1,0 +1,142 @@
+import McposProviderService, { toMinorUnits } from "../mcpos-provider"
+import { PaymentSessionStatus } from "@medusajs/framework/utils"
+import { McposTransport } from "../../types"
+
+const logger = { warn: jest.fn(), info: jest.fn(), error: jest.fn() }
+const transport = (overrides: Partial<McposTransport> = {}): McposTransport => ({
+  initiate: jest.fn().mockResolvedValue({ paymentId: "pay_1", currency: "EUR" }),
+  authorize: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
+  status: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
+  capture: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
+  refund: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
+  cancel: jest.fn().mockResolvedValue({ status: "captured", currency: "EUR" }),
+  ...overrides,
+})
+const provider = (t = transport()) =>
+  new McposProviderService({ logger, mcposTransport: t }, { storeId: "store_1", channel: "ec" })
+
+describe("MCPOS EC payment boundary", () => {
+  it("normalizes amounts to minor units and sends scope/idempotency", async () => {
+    const t = transport()
+    await provider(t).initiatePayment({ amount: "12.50", currency_code: "eur", context: { idempotency_key: "replay_1" } })
+    expect(t.initiate).toHaveBeenCalledWith({ amount: 1250, currency: "EUR", scope: { storeId: "store_1", channel: "ec", transactionId: "replay_1", currency: "EUR" }, idempotencyKey: "medusa:ec:initiate:replay_1" })
+    expect(toMinorUnits("100", "JPY")).toBe(100)
+  })
+
+  it("allows completion only after immediate capture confirmation", async () => {
+    const t = transport()
+    const result = await provider(t).authorizePayment({
+      data: { payment_id: "pay_1", status: "pending", client: { payment_token: "tok_secret" } },
+      context: { idempotency_key: "auth_1" },
+    })
+    expect(result.status).toBe(PaymentSessionStatus.CAPTURED)
+    expect(result.data).not.toHaveProperty("client")
+    expect(result.data).not.toHaveProperty("payment_token")
+    expect(t.authorize).toHaveBeenCalledWith(expect.objectContaining({ paymentToken: "tok_secret" }))
+  })
+
+  it.each(["unknown", "pending"] as const)("keeps %s authorization non-orderable", async (status) => {
+    const result = await provider(transport({ authorize: jest.fn().mockResolvedValue({ status, currency: "EUR" }) })).authorizePayment({
+      data: { payment_id: "pay_1", status: "pending" },
+      context: { idempotency_key: "auth_unknown" },
+    })
+    expect(result.status).toBe(PaymentSessionStatus.PENDING_AUTHORIZATION)
+    expect(result.data).toEqual(expect.objectContaining({ reconciliation: status === "unknown" ? "awaiting_reconciliation" : null }))
+  })
+
+  it("keeps declined status as an error", async () => {
+    const result = await provider(transport({ authorize: jest.fn().mockResolvedValue({ status: "declined", currency: "EUR" }) })).authorizePayment({
+      data: { payment_id: "pay_1", status: "pending" },
+      context: { idempotency_key: "auth_declined" },
+    })
+    expect(result.status).toBe(PaymentSessionStatus.ERROR)
+  })
+
+  it("does not make an authorized-only response orderable", async () => {
+    const t = transport({ authorize: jest.fn().mockResolvedValue({ status: "authorized", currency: "EUR" }) })
+    const result = await provider(t).authorizePayment({
+      data: { payment_id: "pay_1", currency: "EUR", status: "pending" },
+      context: { idempotency_key: "auth_only" },
+    })
+    expect(result.status).toBe(PaymentSessionStatus.PENDING_AUTHORIZATION)
+    expect(result.data).toEqual(expect.objectContaining({ reconciliation: "awaiting_reconciliation" }))
+  })
+
+  it("does not make an authorized status query orderable", async () => {
+    const t = transport({ status: jest.fn().mockResolvedValue({ status: "authorized", currency: "EUR" }) })
+    const result = await provider(t).getPaymentStatus({ data: { payment_id: "pay_1", currency: "EUR", status: "pending" } })
+    expect(result.status).toBe(PaymentSessionStatus.PENDING_AUTHORIZATION)
+    expect(result.data).toEqual(expect.objectContaining({ reconciliation: "awaiting_reconciliation" }))
+  })
+
+  it("requires operation-specific idempotency keys and scope", async () => {
+    const t = transport()
+    await expect(provider(t).capturePayment({ data: { payment_id: "pay_1", currency: "EUR" } })).rejects.toThrow("capture requires")
+    await provider(t).capturePayment({ data: { payment_id: "pay_1", currency: "EUR" }, context: { idempotency_key: "cap_1" } })
+    expect(t.capture).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: "medusa:ec:capture:cap_1", scope: { storeId: "store_1", channel: "ec", transactionId: "pay_1", currency: "EUR" } }))
+  })
+
+  it("marks mutation timeout/unknown for reconciliation instead of success", async () => {
+    const result = provider(transport({ refund: jest.fn().mockResolvedValue({ status: "unknown", currency: "EUR" }) })).refundPayment({
+      amount: "1.25",
+      data: { payment_id: "pay_1", currency: "EUR", status: "captured" },
+      context: { idempotency_key: "refund_1" },
+    })
+    await expect(result).rejects.toThrow("requires reconciliation")
+  })
+
+  it("reuses the same operation key for replay and parallel retry", async () => {
+    const t = transport()
+    const p = provider(t)
+    const input = { amount: "1.00", currency_code: "EUR", context: { idempotency_key: "replay_same" } }
+    await Promise.all([p.initiatePayment(input), p.initiatePayment(input)])
+    expect(t.initiate).toHaveBeenNthCalledWith(1, expect.objectContaining({ idempotencyKey: "medusa:ec:initiate:replay_same" }))
+    expect(t.initiate).toHaveBeenNthCalledWith(2, expect.objectContaining({ idempotencyKey: "medusa:ec:initiate:replay_same" }))
+  })
+
+  it("can reconcile a timeout result through a later status query", async () => {
+    const t = transport({ status: jest.fn().mockResolvedValue({ status: "captured" }) })
+    const result = await provider(t).getPaymentStatus({ data: { payment_id: "pay_1", currency: "EUR", status: "pending" } })
+    expect(result.status).toBe(PaymentSessionStatus.CAPTURED)
+  })
+
+  it.each([
+    ["capture", "refunded"],
+    ["refund", "captured"],
+    ["cancel", "captured"],
+  ] as const)("rejects an operation-mismatched status for %s", async (operation, status) => {
+    const t = transport({ [operation]: jest.fn().mockResolvedValue({ status, currency: "EUR" }) } as Partial<McposTransport>)
+    const data = { payment_id: "pay_1", currency: "EUR", status: "captured" }
+    const input = { data, context: { idempotency_key: `${operation}_wrong` } }
+    const result = operation === "capture"
+      ? provider(t).capturePayment(input)
+      : operation === "refund"
+        ? provider(t).refundPayment({ ...input, amount: "1.00" })
+        : provider(t).cancelPayment(input)
+    await expect(result).rejects.toThrow("returned an invalid status")
+  })
+
+  it.each(["-1", "NaN", "Infinity", "12x", "9007199254740992", "1.001"])("rejects invalid amount %s", async (amount) => {
+    expect(() => toMinorUnits(amount, "EUR")).toThrow()
+  })
+
+  it("rejects precision beyond zero-decimal currencies", () => {
+    expect(() => toMinorUnits("1.1", "JPY")).toThrow("minor precision")
+  })
+
+  it("rejects a response currency mismatch", async () => {
+    const t = transport({ authorize: jest.fn().mockResolvedValue({ status: "captured", currency: "JPY" }) })
+    await expect(provider(t).authorizePayment({
+      data: { payment_id: "pay_1", currency: "EUR", status: "pending" },
+      context: { idempotency_key: "currency_mismatch" },
+    })).rejects.toThrow("currency does not match")
+  })
+
+  it.each([undefined, "", "EU", "eur", "1EUR"])("rejects missing or invalid response currency %s", async (currency) => {
+    const t = transport({ authorize: jest.fn().mockResolvedValue({ status: "captured", currency }) as any })
+    await expect(provider(t).authorizePayment({
+      data: { payment_id: "pay_1", currency: "EUR", status: "pending" },
+      context: { idempotency_key: "bad_currency" },
+    })).rejects.toThrow("currency does not match")
+  })
+})

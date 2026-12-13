@@ -1,0 +1,14 @@
+{
+  "name": "@medusajs/payment-mcpos",
+  "version": "2.23.2",
+  "description": "MCPOS EC payment provider for Medusa",
+  "main": "dist/index.js",
+  "files": ["dist", "AGENTS.md", "CLAUDE.md"],
+  "license": "MIT",
+  "scripts": {
+    "test": "../../../../node_modules/.bin/jest --passWithNoTests src",
+    "build": "yarn run -T rimraf dist && yarn run -T tsc --build ./tsconfig.json"
+  },
+  "peerDependencies": { "@medusajs/framework": "2.23.2" },
+  "devDependencies": { "@medusajs/framework": "2.23.2" }
+}
