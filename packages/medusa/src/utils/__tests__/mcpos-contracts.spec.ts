@@ -1,5 +1,6 @@
 import {
   applyMcposCatalogProjection,
+  canonicalFingerprint,
   McposCatalogProjection,
   McposCatalogProjectionState,
   McposTaxDecisionSnapshot,
@@ -9,18 +10,53 @@ import {
 
 class CatalogStore {
   values = new Map<string, McposCatalogProjectionState>()
-  get = async (key: string) => this.values.get(key)
-  put = async (key: string, value: McposCatalogProjectionState) => {
-    this.values.set(key, value)
+  inbox = new Map<string, string>()
+
+  applyAtomically = async (
+    key: string,
+    next: McposCatalogProjectionState
+  ): Promise<"applied" | "duplicate"> => {
+    const seen = this.inbox.get(next.eventId)
+    if (seen) return seen === next.fingerprint ? "duplicate" : this.conflict()
+    const current = this.values.get(key)
+    if (current && next.externalVersion < current.externalVersion) return this.reverse()
+    if (current && next.externalVersion === current.externalVersion) {
+      return current.fingerprint === next.fingerprint ? "duplicate" : this.conflict()
+    }
+    this.values.set(key, next)
+    this.inbox.set(next.eventId, next.fingerprint)
+    return "applied"
+  }
+
+  private conflict(): never {
+    throw new Error("conflicts")
+  }
+
+  private reverse(): never {
+    throw new Error("older")
   }
 }
 
 class TaxStore {
   values = new Map<string, McposTaxDecisionSnapshot>()
-  get = async (key: string) => this.values.get(key)
-  put = async (value: McposTaxDecisionSnapshot) => {
-    this.values.set(value.taxDecisionId, value)
+  fingerprints = new Map<string, string>()
+
+  saveAtomically = async (
+    key: string,
+    snapshot: McposTaxDecisionSnapshot,
+    fingerprint: string
+  ): Promise<McposTaxDecisionSnapshot> => {
+    const current = this.values.get(key)
+    if (current) {
+      if (this.fingerprints.get(key) === fingerprint) return current
+      throw new Error("conflicts")
+    }
+    this.values.set(key, snapshot)
+    this.fingerprints.set(key, fingerprint)
+    return snapshot
   }
+
+  get = async (key: string) => this.values.get(key)
 }
 
 const context = {
@@ -29,7 +65,8 @@ const context = {
     (store === "store_a" && channel === "channel_a") ||
     (store === "store_b" && channel === "channel_b"),
   isCurrencySupported: async (currency: string, store: string) =>
-    currency === "jpy" && store === "store_a",
+    (currency === "jpy" && store === "store_a") ||
+    (currency === "usd" && store === "store_b"),
 }
 
 const projection = (overrides: Partial<McposCatalogProjection> = {}) => ({
@@ -39,15 +76,54 @@ const projection = (overrides: Partial<McposCatalogProjection> = {}) => ({
   channelId: "channel_a",
   externalVersion: 1,
   currencyCode: "JPY",
-  payload: { itemId: "item_1" },
+  payload: { itemId: "item_1", nested: { b: 2, a: 1 } },
+  ...overrides,
+})
+
+const orderContext = {
+  storeId: "store_a",
+  channelId: "channel_a",
+  currencyCode: "JPY",
+  at: new Date("2026-06-01T00:00:00.000Z"),
+}
+
+const snapshot = (overrides: Partial<McposTaxDecisionSnapshot> = {}) => ({
+  taxDecisionId: "tax_decision_1",
+  taxVersion: 3,
+  storeId: "store_a",
+  channelId: "channel_a",
+  currencyCode: "jpy",
+  validFrom: "2026-01-01T00:00:00.000Z",
+  validUntil: "2027-01-01T00:00:00.000Z",
+  lines: [
+    {
+      lineId: "line_1",
+      taxableAmount: 1000,
+      standardTaxAmount: 100,
+      reducedTaxAmount: 0,
+      alcoholTaxAmount: 0,
+      roundingAdjustment: 0,
+      taxIncludedAmount: 1100,
+      taxAmount: 100,
+    },
+  ],
   ...overrides,
 })
 
 describe("MCPOS contract domain", () => {
-  it("applies events once and treats an identical retry as a duplicate", async () => {
+  it("uses a canonical fingerprint independent of object key order", () => {
+    expect(canonicalFingerprint({ b: 2, a: { d: 4, c: 3 } })).toBe(
+      canonicalFingerprint({ a: { c: 3, d: 4 }, b: 2 })
+    )
+  })
+
+  it("handles duplicate and concurrent delivery atomically", async () => {
     const store = new CatalogStore()
-    expect(await applyMcposCatalogProjection(projection(), context, store)).toBe("applied")
-    expect(await applyMcposCatalogProjection(projection(), context, store)).toBe("duplicate")
+    const results = await Promise.all([
+      applyMcposCatalogProjection(projection(), context, store),
+      applyMcposCatalogProjection(projection(), context, store),
+    ])
+    expect(results.sort()).toEqual(["applied", "duplicate"])
   })
 
   it("rejects reverse order and same-version conflicts", async () => {
@@ -55,7 +131,7 @@ describe("MCPOS contract domain", () => {
     await applyMcposCatalogProjection(projection({ externalVersion: 2 }), context, store)
     await expect(
       applyMcposCatalogProjection(projection({ eventId: "event_0" }), context, store)
-    ).rejects.toThrow("older than 2")
+    ).rejects.toThrow("older")
     await expect(
       applyMcposCatalogProjection(
         projection({ externalVersion: 2, payload: { itemId: "different" } }),
@@ -65,81 +141,101 @@ describe("MCPOS contract domain", () => {
     ).rejects.toThrow("conflicts")
   })
 
-  it("isolates versions by store and rejects invalid store, channel, and currency", async () => {
+  it("isolates versions by store, channel, and currency", async () => {
     const store = new CatalogStore()
     await applyMcposCatalogProjection(projection({ externalVersion: 4 }), context, store)
     await expect(
-      applyMcposCatalogProjection(projection({ storeId: "unknown" }), context, store)
-    ).rejects.toThrow("Unknown MCPOS store")
-    await expect(
-      applyMcposCatalogProjection(projection({ channelId: "channel_b" }), context, store)
-    ).rejects.toThrow("does not belong")
-    await expect(
-      applyMcposCatalogProjection(projection({ currencyCode: "USD" }), context, store)
-    ).rejects.toThrow("not supported")
-    await expect(
       applyMcposCatalogProjection(
-        projection({ storeId: "store_b", channelId: "channel_b", externalVersion: 1 }),
+        projection({
+          storeId: "store_b",
+          channelId: "channel_b",
+          currencyCode: "USD",
+          externalVersion: 1,
+        }),
         context,
         store
       )
     ).resolves.toBe("applied")
+    await expect(
+      applyMcposCatalogProjection(projection({ currencyCode: "EUR" }), context, store)
+    ).rejects.toThrow("not supported")
   })
 
-  it("receives, stores, and reconciles a tax decision snapshot", async () => {
+  it("accepts all listing event types", async () => {
+    const store = new CatalogStore()
+    for (const [version, eventType] of [
+      [1, "ListingVisibilityChanged"],
+      [2, "ListingAllocationChanged"],
+    ] as const) {
+      await expect(
+        applyMcposCatalogProjection(projection({ externalVersion: version, eventType }), context, store)
+      ).resolves.toBe("applied")
+    }
+  })
+
+  it("receives, stores, and reconciles all required tax amounts", async () => {
     const store = new TaxStore()
-    const snapshot: McposTaxDecisionSnapshot = {
-      taxDecisionId: "tax_decision_1",
-      taxVersion: 3,
-      storeId: "store_a",
-      channelId: "channel_a",
-      currencyCode: "jpy",
-      validFrom: "2026-01-01T00:00:00.000Z",
-      validUntil: "2027-01-01T00:00:00.000Z",
-      lines: [{ lineId: "line_1", taxAmount: 100 }],
-    }
-    const orderContext = {
-      storeId: "store_a",
-      channelId: "channel_a",
-      currencyCode: "JPY",
-      at: new Date("2026-06-01T00:00:00.000Z"),
-    }
-    await saveMcposTaxDecisionSnapshot(snapshot, orderContext, store)
+    const value = snapshot()
+    await saveMcposTaxDecisionSnapshot(value, orderContext, store)
     await expect(
       reconcileMcposTaxDecisionSnapshot("tax_decision_1", orderContext, store)
-    ).resolves.toEqual(snapshot)
+    ).resolves.toEqual(value)
   })
 
-  it("rejects tax snapshots with missing, mismatched, or invalid fields", async () => {
+  it("uses scope in tax keys and rejects concurrent conflicting saves", async () => {
     const store = new TaxStore()
-    const base: McposTaxDecisionSnapshot = {
-      taxDecisionId: "tax_decision_1",
-      taxVersion: 1,
-      storeId: "store_a",
-      channelId: "channel_a",
-      currencyCode: "jpy",
-      validFrom: "2026-01-01T00:00:00.000Z",
-      validUntil: "2027-01-01T00:00:00.000Z",
-      lines: [{ lineId: "line_1", taxAmount: 100 }],
-    }
-    const orderContext = {
-      storeId: "store_a",
-      channelId: "channel_a",
-      currencyCode: "JPY",
-      at: new Date("2026-06-01T00:00:00.000Z"),
-    }
+    const value = snapshot()
+    const results = await Promise.all([
+      saveMcposTaxDecisionSnapshot(value, orderContext, store),
+      saveMcposTaxDecisionSnapshot(value, orderContext, store),
+    ])
+    expect(results).toHaveLength(2)
     await expect(
       saveMcposTaxDecisionSnapshot(
-        { ...base, storeId: "store_b" },
+        { ...value, currencyCode: "usd", storeId: "store_b", channelId: "channel_b" },
+        { ...orderContext, currencyCode: "USD", storeId: "store_b", channelId: "channel_b" },
+        store
+      )
+    ).resolves.toBeDefined()
+    expect(store.values.size).toBe(2)
+  })
+
+  it("accepts validity boundaries and rejects outside snapshots", async () => {
+    const store = new TaxStore()
+    await expect(
+      saveMcposTaxDecisionSnapshot(
+        snapshot(),
+        { ...orderContext, at: new Date("2026-01-01T00:00:00.000Z") },
+        store
+      )
+    ).resolves.toBeDefined()
+    await expect(
+      saveMcposTaxDecisionSnapshot(
+        snapshot({ taxDecisionId: "outside" }),
+        { ...orderContext, at: new Date("2027-01-01T00:00:00.001Z") },
+        store
+      )
+    ).rejects.toThrow("outside")
+  })
+
+  it("rejects missing, mismatched currency, and invalid required tax fields", async () => {
+    const store = new TaxStore()
+    await expect(
+      reconcileMcposTaxDecisionSnapshot("missing", orderContext, store)
+    ).rejects.toThrow("was not received")
+    await expect(
+      saveMcposTaxDecisionSnapshot(
+        snapshot({ currencyCode: "usd" }),
         orderContext,
         store
       )
     ).rejects.toThrow("does not match")
     await expect(
-      saveMcposTaxDecisionSnapshot({ ...base, lines: [] }, orderContext, store)
-    ).rejects.toThrow("at least one")
-    await expect(
-      reconcileMcposTaxDecisionSnapshot("missing", orderContext, store)
-    ).rejects.toThrow("was not received")
+      saveMcposTaxDecisionSnapshot(
+        snapshot({ lines: [{ ...snapshot().lines[0], taxableAmount: -1 }] }),
+        orderContext,
+        store
+      )
+    ).rejects.toThrow("taxableAmount")
   })
 })

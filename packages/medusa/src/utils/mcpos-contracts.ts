@@ -5,6 +5,8 @@ export type McposCatalogEventType =
   | "CatalogItemDeactivated"
   | "CatalogPriceChanged"
   | "CatalogAvailabilityChanged"
+  | "ListingVisibilityChanged"
+  | "ListingAllocationChanged"
 
 export type McposCatalogProjection = {
   eventId: string
@@ -12,7 +14,8 @@ export type McposCatalogProjection = {
   storeId: string
   channelId: string
   externalVersion: number
-  currencyCode?: string
+  /** Required for every event to keep currency scopes isolated. */
+  currencyCode: string
   payload: Record<string, unknown>
 }
 
@@ -22,9 +25,12 @@ export type McposCatalogProjectionState = {
   fingerprint: string
 }
 
+/** The inbox insert and version compare/update must be one DB transaction, unique event_id constraint, or equivalent atomic CAS. */
 export interface McposCatalogProjectionStore {
-  get(key: string): Promise<McposCatalogProjectionState | undefined>
-  put(key: string, state: McposCatalogProjectionState): Promise<void>
+  applyAtomically(
+    key: string,
+    state: McposCatalogProjectionState
+  ): Promise<McposProjectionResult>
 }
 
 export type McposCatalogProjectionContext = {
@@ -38,15 +44,26 @@ export type McposProjectionResult = "applied" | "duplicate"
 const contractError = (message: string): MedusaError =>
   new MedusaError(MedusaError.Types.INVALID_DATA, message)
 
-const fingerprint = (projection: McposCatalogProjection): string =>
-  JSON.stringify({
-    eventType: projection.eventType,
-    storeId: projection.storeId,
-    channelId: projection.channelId,
-    externalVersion: projection.externalVersion,
-    currencyCode: projection.currencyCode,
-    payload: projection.payload,
-  })
+const canonicalize = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(canonicalize)
+  if (value && typeof value === "object") {
+    return Object.keys(value as Record<string, unknown>)
+      .sort()
+      .reduce<Record<string, unknown>>((result, key) => {
+        result[key] = canonicalize((value as Record<string, unknown>)[key])
+        return result
+      }, {})
+  }
+  return value
+}
+
+export const canonicalFingerprint = (value: unknown): string =>
+  JSON.stringify(canonicalize(value))
+
+export const catalogProjectionKey = (
+  projection: Pick<McposCatalogProjection, "storeId" | "channelId" | "currencyCode">
+): string =>
+  `${projection.storeId}|${projection.channelId}|${projection.currencyCode.toLowerCase()}`
 
 export const applyMcposCatalogProjection = async (
   projection: McposCatalogProjection,
@@ -59,6 +76,10 @@ export const applyMcposCatalogProjection = async (
   if (!Number.isSafeInteger(projection.externalVersion) || projection.externalVersion < 1) {
     throw contractError("MCPOS catalog projection externalVersion must be a positive integer")
   }
+  const currencyCode = projection.currencyCode.toLowerCase()
+  if (!/^[a-z]{3}$/.test(currencyCode)) {
+    throw contractError("MCPOS catalog projection currencyCode must be an ISO 4217 code")
+  }
   if (!(await context.isStoreKnown(projection.storeId))) {
     throw contractError(`Unknown MCPOS store: ${projection.storeId}`)
   }
@@ -67,43 +88,38 @@ export const applyMcposCatalogProjection = async (
       `MCPOS channel ${projection.channelId} does not belong to store ${projection.storeId}`
     )
   }
-  if (projection.currencyCode) {
-    const currencyCode = projection.currencyCode.toLowerCase()
-    if (!/^[a-z]{3}$/.test(currencyCode)) {
-      throw contractError("MCPOS catalog projection currencyCode must be an ISO 4217 code")
-    }
-    if (!(await context.isCurrencySupported(currencyCode, projection.storeId))) {
-      throw contractError(
-        `Currency ${projection.currencyCode} is not supported by store ${projection.storeId}`
-      )
-    }
-  }
-
-  const key = `${projection.storeId}:${projection.channelId}`
-  const current = await store.get(key)
-  const nextFingerprint = fingerprint(projection)
-  if (current && projection.externalVersion < current.externalVersion) {
+  if (!(await context.isCurrencySupported(currencyCode, projection.storeId))) {
     throw contractError(
-      `MCPOS catalog projection externalVersion ${projection.externalVersion} is older than ${current.externalVersion}`
+      `Currency ${projection.currencyCode} is not supported by store ${projection.storeId}`
     )
   }
-  if (current && projection.externalVersion === current.externalVersion) {
-    if (current.eventId === projection.eventId && current.fingerprint === nextFingerprint) {
-      return "duplicate"
+  return store.applyAtomically(
+    catalogProjectionKey({ ...projection, currencyCode }),
+    {
+      externalVersion: projection.externalVersion,
+      eventId: projection.eventId,
+      fingerprint: canonicalFingerprint({
+        eventType: projection.eventType,
+        storeId: projection.storeId,
+        channelId: projection.channelId,
+        externalVersion: projection.externalVersion,
+        currencyCode,
+        payload: projection.payload,
+      }),
     }
-    throw contractError(
-      `MCPOS catalog projection externalVersion ${projection.externalVersion} conflicts with the stored event`
-    )
-  }
-  await store.put(key, {
-    externalVersion: projection.externalVersion,
-    eventId: projection.eventId,
-    fingerprint: nextFingerprint,
-  })
-  return "applied"
+  )
 }
 
-export type McposTaxSnapshotLine = { lineId: string; taxAmount: number }
+export type McposTaxSnapshotLine = {
+  lineId: string
+  taxableAmount: number
+  standardTaxAmount: number
+  reducedTaxAmount: number
+  alcoholTaxAmount: number
+  roundingAdjustment: number
+  taxIncludedAmount: number
+  taxAmount: number
+}
 
 export type McposTaxDecisionSnapshot = {
   taxDecisionId: string
@@ -124,9 +140,21 @@ export type McposTaxSnapshotContext = {
 }
 
 export interface McposTaxSnapshotStore {
-  get(taxDecisionId: string): Promise<McposTaxDecisionSnapshot | undefined>
-  put(snapshot: McposTaxDecisionSnapshot): Promise<void>
+  saveAtomically(
+    key: string,
+    snapshot: McposTaxDecisionSnapshot,
+    fingerprint: string
+  ): Promise<McposTaxDecisionSnapshot>
+  get(key: string): Promise<McposTaxDecisionSnapshot | undefined>
 }
+
+export const taxSnapshotKey = (
+  snapshot: Pick<
+    McposTaxDecisionSnapshot,
+    "taxDecisionId" | "storeId" | "channelId" | "currencyCode"
+  >
+): string =>
+  `${snapshot.taxDecisionId}|${snapshot.storeId}|${snapshot.channelId}|${snapshot.currencyCode.toLowerCase()}`
 
 const parseDate = (value: string, field: string): Date => {
   const parsed = new Date(value)
@@ -134,6 +162,12 @@ const parseDate = (value: string, field: string): Date => {
     throw contractError(`MCPOS tax snapshot ${field} must be an ISO date`)
   }
   return parsed
+}
+
+const validateMinorAmount = (value: number, field: string, allowNegative = false) => {
+  if (!Number.isSafeInteger(value) || (!allowNegative && value < 0)) {
+    throw contractError(`MCPOS tax snapshot ${field} must be a valid minor-unit amount`)
+  }
 }
 
 export const validateMcposTaxDecisionSnapshot = (
@@ -169,10 +203,35 @@ export const validateMcposTaxDecisionSnapshot = (
     throw contractError("MCPOS tax snapshot must contain at least one tax line")
   }
   for (const line of snapshot.lines) {
-    if (!line.lineId || !Number.isSafeInteger(line.taxAmount) || line.taxAmount < 0) {
-      throw contractError("MCPOS tax snapshot contains an invalid tax line")
-    }
+    if (!line.lineId) throw contractError("MCPOS tax snapshot contains an invalid tax line")
+    validateMinorAmount(line.taxableAmount, "taxableAmount")
+    validateMinorAmount(line.standardTaxAmount, "standardTaxAmount")
+    validateMinorAmount(line.reducedTaxAmount, "reducedTaxAmount")
+    validateMinorAmount(line.alcoholTaxAmount, "alcoholTaxAmount")
+    validateMinorAmount(line.roundingAdjustment, "roundingAdjustment", true)
+    validateMinorAmount(line.taxIncludedAmount, "taxIncludedAmount")
+    validateMinorAmount(line.taxAmount, "taxAmount")
   }
+}
+
+/** Shared guard for order confirmation, capture, and refund workflows. */
+export const reconcileMcposTaxDecisionSnapshot = async (
+  taxDecisionId: string,
+  context: McposTaxSnapshotContext,
+  store: McposTaxSnapshotStore
+): Promise<McposTaxDecisionSnapshot> => {
+  const key = taxSnapshotKey({
+    taxDecisionId,
+    storeId: context.storeId,
+    channelId: context.channelId,
+    currencyCode: context.currencyCode,
+  })
+  const snapshot = await store.get(key)
+  if (!snapshot) {
+    throw contractError(`MCPOS tax snapshot ${taxDecisionId} was not received`)
+  }
+  validateMcposTaxDecisionSnapshot(snapshot, context)
+  return snapshot
 }
 
 export const saveMcposTaxDecisionSnapshot = async (
@@ -181,23 +240,9 @@ export const saveMcposTaxDecisionSnapshot = async (
   store: McposTaxSnapshotStore
 ): Promise<McposTaxDecisionSnapshot> => {
   validateMcposTaxDecisionSnapshot(snapshot, context)
-  const current = await store.get(snapshot.taxDecisionId)
-  if (current && JSON.stringify(current) !== JSON.stringify(snapshot)) {
-    throw contractError(`MCPOS tax snapshot ${snapshot.taxDecisionId} conflicts with the stored snapshot`)
-  }
-  if (!current) await store.put(snapshot)
-  return current ?? snapshot
-}
-
-export const reconcileMcposTaxDecisionSnapshot = async (
-  taxDecisionId: string,
-  context: McposTaxSnapshotContext,
-  store: McposTaxSnapshotStore
-): Promise<McposTaxDecisionSnapshot> => {
-  const snapshot = await store.get(taxDecisionId)
-  if (!snapshot) {
-    throw contractError(`MCPOS tax snapshot ${taxDecisionId} was not received`)
-  }
-  validateMcposTaxDecisionSnapshot(snapshot, context)
-  return snapshot
+  return store.saveAtomically(
+    taxSnapshotKey(snapshot),
+    snapshot,
+    canonicalFingerprint(snapshot)
+  )
 }
