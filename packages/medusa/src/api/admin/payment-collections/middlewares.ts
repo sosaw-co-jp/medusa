@@ -1,3 +1,4 @@
+import { rejectEcPaymentSessionData } from "../../utils/middlewares/reject-ec-payment-session-data"
 import {
   validateAndTransformBody,
   validateAndTransformQuery,
@@ -82,6 +83,7 @@ export const adminPaymentCollectionsMiddlewares: MiddlewareRoute[] = [
         },
       ]),
       validateAndTransformBody(AdminInitializePaymentSession),
+      rejectEcPaymentSessionData,
       validateAndTransformQuery(
         AdminGetPaymentCollectionParams,
         queryConfig.retrievePaymentCollectionTransformQueryConfig

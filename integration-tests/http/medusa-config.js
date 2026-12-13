@@ -47,6 +47,19 @@ const customPaymentProviderAccountHolder = {
   id: "test",
 }
 
+// The MCPOS EC provider refuses to load outside NODE_ENV=test and without a
+// test-only transport: it is an unconnected foundation (see its AGENTS.md).
+const mcposEcTestPaymentProvider = {
+  resolve: "@medusajs/payment-mcpos",
+  id: "mcpos",
+  options: {
+    storeId: "store_test",
+    channel: "ec",
+    testOnlyTransport: require("./dist/utils/providers/mcpos-ec-test-transport")
+      .mcposTestTransport,
+  },
+}
+
 const modules = {
   [Modules.TAX]: {
     resolve: "@medusajs/tax",
@@ -62,6 +75,7 @@ const modules = {
         customPaymentProvider,
         customPaymentProviderAccountHolder,
         customPendingAuthPaymentProvider,
+        mcposEcTestPaymentProvider,
       ],
       webhook_delay: 0,
       webhook_retries: 0,

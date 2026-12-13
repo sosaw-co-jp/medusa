@@ -25,6 +25,7 @@
     "@medusajs/loyalty-plugin": "workspace:^",
     "@medusajs/medusa": "workspace:*",
     "@medusajs/modules-sdk": "workspace:^",
+    "@medusajs/payment-mcpos": "workspace:*",
     "@medusajs/pricing": "workspace:^",
     "@medusajs/product": "workspace:^",
     "@medusajs/promotion": "workspace:^",
