@@ -4,6 +4,7 @@ import {
   McposCatalogProjection,
   McposCatalogProjectionState,
   McposTaxDecisionSnapshot,
+  createMcposTaxWorkflowGuard,
   reconcileMcposTaxDecisionSnapshot,
   saveMcposTaxDecisionSnapshot,
 } from "../mcpos-contracts"
@@ -71,6 +72,7 @@ const context = {
 
 const projection = (overrides: Partial<McposCatalogProjection> = {}) => ({
   eventId: "event_1",
+  eventSource: "mcpos-outbox",
   eventType: "CatalogItemUpserted" as const,
   storeId: "store_a",
   channelId: "channel_a",
@@ -84,7 +86,7 @@ const orderContext = {
   storeId: "store_a",
   channelId: "channel_a",
   currencyCode: "JPY",
-  at: new Date("2026-06-01T00:00:00.000Z"),
+  clock: { now: () => new Date("2026-06-01T00:00:00.000Z") },
 }
 
 const snapshot = (overrides: Partial<McposTaxDecisionSnapshot> = {}) => ({
@@ -182,6 +184,16 @@ describe("MCPOS contract domain", () => {
     ).resolves.toEqual(value)
   })
 
+  it("injects the same snapshot guard before order, capture, and refund", async () => {
+    const store = new TaxStore()
+    await saveMcposTaxDecisionSnapshot(snapshot(), orderContext, store)
+    const guard = createMcposTaxWorkflowGuard(store)
+    await expect(guard.beforeOrderConfirmation("tax_decision_1", orderContext)).resolves.toBeDefined()
+    await expect(guard.beforeCapture("tax_decision_1", orderContext)).resolves.toBeDefined()
+    await expect(guard.beforeRefund("tax_decision_1", orderContext)).resolves.toBeDefined()
+    await expect(guard.beforeCapture("missing", orderContext)).rejects.toThrow("was not received")
+  })
+
   it("uses scope in tax keys and rejects concurrent conflicting saves", async () => {
     const store = new TaxStore()
     const value = snapshot()
@@ -205,14 +217,20 @@ describe("MCPOS contract domain", () => {
     await expect(
       saveMcposTaxDecisionSnapshot(
         snapshot(),
-        { ...orderContext, at: new Date("2026-01-01T00:00:00.000Z") },
+        {
+          ...orderContext,
+          clock: { now: () => new Date("2026-01-01T00:00:00.000Z") },
+        },
         store
       )
     ).resolves.toBeDefined()
     await expect(
       saveMcposTaxDecisionSnapshot(
         snapshot({ taxDecisionId: "outside" }),
-        { ...orderContext, at: new Date("2027-01-01T00:00:00.001Z") },
+        {
+          ...orderContext,
+          clock: { now: () => new Date("2027-01-01T00:00:00.001Z") },
+        },
         store
       )
     ).rejects.toThrow("outside")
@@ -237,5 +255,19 @@ describe("MCPOS contract domain", () => {
         store
       )
     ).rejects.toThrow("taxableAmount")
+    await expect(
+      saveMcposTaxDecisionSnapshot(
+        snapshot({ lines: [{ ...snapshot().lines[0], standardTaxAmount: 99 }] }),
+        orderContext,
+        store
+      )
+    ).rejects.toThrow("taxAmount does not equal")
+    await expect(
+      saveMcposTaxDecisionSnapshot(
+        snapshot({ lines: [{ ...snapshot().lines[0], taxIncludedAmount: 1001 }] }),
+        orderContext,
+        store
+      )
+    ).rejects.toThrow("taxIncludedAmount does not equal")
   })
 })

@@ -10,6 +10,7 @@ export type McposCatalogEventType =
 
 export type McposCatalogProjection = {
   eventId: string
+  eventSource: string
   eventType: McposCatalogEventType
   storeId: string
   channelId: string
@@ -21,6 +22,8 @@ export type McposCatalogProjection = {
 
 export type McposCatalogProjectionState = {
   externalVersion: number
+  expectedVersion: number
+  eventSource: string
   eventId: string
   fingerprint: string
 }
@@ -70,7 +73,12 @@ export const applyMcposCatalogProjection = async (
   context: McposCatalogProjectionContext,
   store: McposCatalogProjectionStore
 ): Promise<McposProjectionResult> => {
-  if (!projection.eventId || !projection.storeId || !projection.channelId) {
+  if (
+    !projection.eventId ||
+    !projection.eventSource ||
+    !projection.storeId ||
+    !projection.channelId
+  ) {
     throw contractError("MCPOS catalog projection identifiers are required")
   }
   if (!Number.isSafeInteger(projection.externalVersion) || projection.externalVersion < 1) {
@@ -97,6 +105,8 @@ export const applyMcposCatalogProjection = async (
     catalogProjectionKey({ ...projection, currencyCode }),
     {
       externalVersion: projection.externalVersion,
+      expectedVersion: projection.externalVersion - 1,
+      eventSource: projection.eventSource,
       eventId: projection.eventId,
       fingerprint: canonicalFingerprint({
         eventType: projection.eventType,
@@ -136,7 +146,7 @@ export type McposTaxSnapshotContext = {
   storeId: string
   channelId: string
   currencyCode: string
-  at?: Date
+  clock: { now: () => Date }
 }
 
 export interface McposTaxSnapshotStore {
@@ -195,7 +205,7 @@ export const validateMcposTaxDecisionSnapshot = (
   if (validUntil <= validFrom) {
     throw contractError("MCPOS tax snapshot validUntil must be after validFrom")
   }
-  const at = context.at ?? new Date()
+  const at = context.clock.now()
   if (at < validFrom || at > validUntil) {
     throw contractError("MCPOS tax snapshot is outside its validity period")
   }
@@ -211,6 +221,20 @@ export const validateMcposTaxDecisionSnapshot = (
     validateMinorAmount(line.roundingAdjustment, "roundingAdjustment", true)
     validateMinorAmount(line.taxIncludedAmount, "taxIncludedAmount")
     validateMinorAmount(line.taxAmount, "taxAmount")
+    if (
+      line.standardTaxAmount +
+        line.reducedTaxAmount +
+        line.alcoholTaxAmount +
+        line.roundingAdjustment !==
+      line.taxAmount
+    ) {
+      throw contractError("MCPOS tax snapshot taxAmount does not equal its tax components")
+    }
+    if (line.taxIncludedAmount !== line.taxableAmount + line.taxAmount) {
+      throw contractError(
+        "MCPOS tax snapshot taxIncludedAmount does not equal taxableAmount plus taxAmount"
+      )
+    }
   }
 }
 
@@ -232,6 +256,31 @@ export const reconcileMcposTaxDecisionSnapshot = async (
   }
   validateMcposTaxDecisionSnapshot(snapshot, context)
   return snapshot
+}
+
+export type McposTaxWorkflowGuard = (
+  taxDecisionId: string,
+  context: McposTaxSnapshotContext
+) => Promise<McposTaxDecisionSnapshot>
+
+/**
+ * Dependency-injected guards for the order confirmation, capture, and refund
+ * workflows. Call the relevant guard before its first irreversible step.
+ */
+export const createMcposTaxWorkflowGuard = (
+  store: McposTaxSnapshotStore
+): {
+  beforeOrderConfirmation: McposTaxWorkflowGuard
+  beforeCapture: McposTaxWorkflowGuard
+  beforeRefund: McposTaxWorkflowGuard
+} => {
+  const guard: McposTaxWorkflowGuard = (taxDecisionId, context) =>
+    reconcileMcposTaxDecisionSnapshot(taxDecisionId, context, store)
+  return {
+    beforeOrderConfirmation: guard,
+    beforeCapture: guard,
+    beforeRefund: guard,
+  }
 }
 
 export const saveMcposTaxDecisionSnapshot = async (
